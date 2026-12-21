@@ -1,0 +1,258 @@
+<!doctype html>
+<!--
+ [INPUT]: 用户在浏览器内选择的小花蓝牙服务、命令回执和 RGB 数据。
+ [OUTPUT]: 设备连接、灯板状态、实时灯面和互动控制。
+ [POS]: 独立蓝牙上位机。所有脚本均内嵌，网页不访问远端服务。
+ [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+-->
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>TRAE 小花 · 蓝牙控制台</title><link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--mint:#53f6a4;--line:#2b363a;--dim:#a2afae;accent-color:var(--mint)}
+body{margin:0;background:#0b0f12;color:#f4faf8;font:15px/1.6 system-ui,"PingFang SC",sans-serif}
+main{width:min(93%,830px);margin:0 auto;padding:0 8px 28px}
+header,footer,.bar{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{height:75px;border-bottom:1px solid var(--line)}
+strong{display:flex;align-items:center;gap:10px;font-size:18px}
+strong b{font:900 24px Arial;letter-spacing:-.6px}
+strong i{height:18px;border-left:1px solid #374141}
+#status{font-size:13px;color:var(--mint)}
+#status:before{content:"";display:inline-block;width:7px;height:7px;border-radius:100%;margin-right:7px;background:currentColor}
+#scene{display:grid;grid-template-columns:46% 54%;align-items:center;min-height:430px;margin:20px auto}
+#board{display:grid;place-items:center;position:relative;isolation:isolate;padding:30px 0}
+#board:before{content:"";position:absolute;inset:0;z-index:-1;background:radial-gradient(circle,#42dca523,transparent 72%),radial-gradient(circle,#4a625b 1px,transparent 1px) center/14px 14px;mask-image:radial-gradient(ellipse,black 46%,transparent 72%)}
+canvas{width:min(82%,302px);aspect-ratio:1;border-radius:50%;background:#090e12;box-shadow:0 0 0 3px #090d10,0 0 0 8px #202b2f,0 0 0 9px #435054,0 14px 32px #05070790}
+h1{font-size:clamp(23px,3.9vw,32px);line-height:1.35;margin:8px 0 9px}
+p{color:var(--dim);margin:0 0 20px}
+#wait{padding:8px 5%}
+#wait small{display:block;color:var(--mint);font-weight:600}
+#connect{width:100%;min-height:49px;background:var(--mint);color:#071e16;font-weight:700;border:none}
+#connect:disabled{cursor:wait;opacity:.6}
+#wait a{font-size:13px;text-decoration:none;color:var(--mint)}
+#wait a:hover{text-decoration:underline}
+#wait .help{margin:12px 0 0;font-size:13px;color:#9fadaf}
+#disconnect{min-height:33px;font-size:13px}
+#status:not(.active){color:var(--dim)}
+#status:not(.active):before{background:#87959b}
+#hint:not(:empty){padding:12px 0 20px}
+#ctrl{padding:6px 0 6px 22px}
+#ctrl h1{margin:0;font-size:24px}
+h2{margin:14px 0 8px;font-size:13px;color:var(--dim);font-weight:500}
+button,input{cursor:pointer;font:inherit}
+button{display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);background:#191f23;color:#e3eeeb;min-height:42px;border-radius:10px;padding:6px 10px;white-space:nowrap}
+button[aria-pressed=true],#power.on{background:var(--mint);color:#071811;border-color:transparent;font-weight:600}
+button:active{transform:scale(.97)}
+button:hover{border-color:#68dfac}
+input[type=range]{min-width:70px;flex:1}
+input[type=color]{padding:0;border:0;width:40px;height:32px;background:transparent}
+.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:7px}
+#sim{grid-template-columns:repeat(3,1fr)}
+#sim button{gap:7px;font-size:14px}
+#sim b{color:var(--c);font:700 17px/1 system-ui}
+#sim button[aria-pressed=true] b{color:inherit}
+#power{min-width:72px}
+#bbar{margin-top:16px;padding:10px 0}
+footer{border-top:1px solid var(--line);padding-top:15px;color:#8c9a9c;font-size:12px;flex-wrap:wrap}
+#hint{color:#ffd483;font-size:13px}
+[hidden]{display:none!important}
+@media(max-width:720px){
+ main{width:min(100%,466px);padding:0 19px 24px}header{height:62px}
+ #scene{display:block;margin:0 0 16px;min-height:0}
+ #board{padding:29px 0}
+ canvas{width:min(54vw,225px)}
+ #ctrl{padding:0}#wait{padding:10px 0}#wait h1{font-size:27px}
+ #bbar{margin:5px 0 0}#ctrl h1{font-size:22px}h2{margin-top:9px}
+ button{font-size:14px;padding:6px 5px}#sim button{gap:4px}
+}
+</style>
+<main>
+<header><strong><svg width="31" height="24" viewBox="0 0 28 20" fill="#53f6a4"><path d="M0 0H28V20H4V16H24V4H4V16H0ZM8 10l3-3 3 3-3 3zm8 0 3-3 3 3-3 3z"/></svg><b>TRAE</b><i></i>小花</strong><span id="status" role="status">未连接</span></header>
+<div id="scene">
+<div id="board"><canvas id="c" width="540" height="540" aria-label="小花灯面"></canvas></div>
+<div id="wait">
+<small>蓝牙直连 · 240 颗灯珠</small>
+<h1>连接你的 TRAE 小花</h1>
+<p>给小花通电，点击下方按钮。在浏览器弹出的列表里选择「Trae 小花」，无需先在系统里配对。</p>
+<button id="connect">连接小花</button>
+<p class="help">请使用电脑版 Chrome 或 Edge。<br>手边没有灯板？ <a href="assets/preview.html" target="_blank" rel="noopener">预览动效与提示音 ↗</a></p>
+</div>
+<div id="ctrl" hidden>
+<div class="bar"><h1 id="mode">待机</h1><button id="power">关灯</button></div>
+<div class="bar" id="bbar"><label for="bri">亮度</label><input type="range" min="1" max="255" id="bri" value="48"><output id="briv">19%</output></div>
+<div id="fx" class="grid"></div>
+<h2>任务动画</h2><div id="sim" class="grid"></div>
+<h2>互动颜色</h2><div class="bar"><input type="color" id="color" aria-label="灯光颜色"><button id="colorful">彩色变化</button><button id="reset">恢复默认</button></div>
+</div></div>
+<div id="hint" role="alert"></div>
+<footer><span>TRAE 小花 · 手动控制结束后，请断开连接再使用 TRAE 联动。</span><button id="disconnect" hidden>断开连接</button></footer>
+</main>
+<script>
+const $=id=>document.getElementById(id),ctx=$('c').getContext('2d')
+const fx={bounce:'弹跳',spin:'旋转',ripple:'涟漪',terminal:'眨眼'}
+const sim={idle:'待机',working:'执行中',approval:'等回答',paused:'等确认',success:'完成',error:'出错',quota:'额度不足',offline:'离线',demo:'轮播'}
+const icons=['○','◈','?','Ⅱ','✓','×','!','⊘','▷'],colors=['aee8cf','52efd1','ffdc66','d4a2ff','55f49e','ff7899','ffa150','90b6f0','a8caff']
+// ---- 连接与释放。用户选择设备后校验小花协议，再允许写入。 ----
+const uuid=n=>'7b8e000'+n+'-6b7a-4d32-a691-702496f0c240'
+const decoder=new TextDecoder(), encoder=new TextEncoder()
+let st=null, link=null, poll, opening=false
+function message(text){$('hint').textContent=text}
+function release(current,reason=''){
+ if(!current||current!==link)return
+ link=null
+ clearTimeout(poll)
+ st=null
+ current.device.removeEventListener('gattserverdisconnected',current.lost)
+ if(current.device.gatt.connected)current.device.gatt.disconnect()
+ $('status').classList.remove('active')
+ $('wait').hidden=false
+ $('ctrl').hidden=$('disconnect').hidden=true
+ $('status').textContent='未连接'
+ message(reason)
+ draw()
+}
+function explain(e){
+ if(e.name==='NotFoundError')return '未选择小花。请给灯板通电，打开蓝牙后重新搜索。'
+ if(e.name==='SecurityError'||e.name==='NotAllowedError')return '请允许浏览器使用蓝牙，再点连接。'
+ if(e.name==='NetworkError')return '蓝牙连接中断。请靠近灯板，确认其他电脑或 TRAE 已释放连接。'
+ return e.message||'连接未成功，请重新选择设备。'
+}
+async function jsonValue(ch){
+ return JSON.parse(decoder.decode(await ch.readValue()))
+}
+async function connect(){
+ if(link||opening)return
+ if(!navigator.bluetooth){
+  message('请用桌面版 Chrome 或 Edge 打开。若本地文件受限，请参阅 README 中的本机打开方法。')
+  return
+ }
+ opening=$('connect').disabled=true
+ $('status').textContent='选择设备'
+ message('')
+ let session
+ try{
+  const device=await navigator.bluetooth.requestDevice({filters:[{services:[uuid(1)]}]})
+  session={device,queue:Promise.resolve(),pending:0}
+  link=session
+  session.lost=()=>release(session,'小花已断开，点击按钮重新连接。')
+  device.addEventListener('gattserverdisconnected',session.lost)
+  $('status').textContent='连接中'
+  const server=await device.gatt.connect()
+  if(link!==session){server.disconnect();return}
+  const service=await server.getPrimaryService(uuid(1))
+  for(const n of [2,3,4,5])session[n]=await service.getCharacteristic(uuid(n))
+  const info=await jsonValue(session[3])
+  if(info.protocol!==1||info.led_count!==240||!['TRAE-S3-240','CODEX-S3-240','ITERXAI-S3-240','Trae 小花'].includes(info.device))
+   throw Error('设备协议不匹配。请选择运行小花固件的 240 灯板。')
+  if(link!==session)return
+  $('disconnect').hidden=false
+  show(info)
+  refresh(session)
+ }catch(e){
+  if(session)release(session,explain(e))
+  else{$('status').textContent='未连接';message(explain(e))}
+ }finally{
+  opening=$('connect').disabled=false
+ }
+}
+
+// ---- 按列排列的 240 个像素。读 A 锁存整帧，直到读完 B 之前不插入命令。 ----
+const span=[4,8,12,14,14,16,16,18,18,18,18,16,16,14,14,12,8,4]
+async function readFrame(s){
+ const a=await s[4].readValue(),b=await s[5].readValue()
+ if(a.byteLength!==360||b.byteLength!==360)throw Error('灯板返回的颜色数据不完整，请重新连接。')
+ const cells=Array(324).fill('------')
+ let n=0
+ for(let x=0;x<18;x++){
+  const top=(18-span[x])/2
+  for(let y=top;y<top+span[x];y++,n++){
+   const block=n<120?a:b,offset=(n%120)*3
+   cells[y*18+x]=[0,1,2].map(i=>block.getUint8(offset+i).toString(16).padStart(2,'0')).join('')
+  }
+ }
+ return cells.join('')
+}
+function enqueue(s,work){
+ s.queue=s.queue.then(async()=>{if(link===s)await work()}).catch(e=>release(s,explain(e)))
+}
+function refresh(s){
+ enqueue(s,async()=>{
+  const state=await jsonValue(s[3])
+  const frame=await readFrame(s)
+  if(link!==s)return
+  if(!s.pending){show(state);draw(frame)}
+  poll=setTimeout(()=>refresh(s),document.hidden?1500:220)
+ })
+}
+function send(body){
+ const s=link
+ if(!s||!st)return
+ message('')
+ s.pending++
+ enqueue(s,async()=>{
+  const before=await jsonValue(s[3])
+  const last=await jsonValue(s[2])
+  const line=encoder.encode('\n'+JSON.stringify(body)+'\n')
+  for(let i=0;i<line.length;i+=20)
+   await s[2].writeValueWithResponse(line.slice(i,i+20))
+  const ack=await jsonValue(s[2])
+  if(!ack.accepted||ack.id!==((last.id+1)>>>0))throw Error('指令未获灯板确认，请重新连接。')
+  for(let attempt=0;attempt<10;attempt++){
+   await new Promise(r=>setTimeout(r,70))
+   const now=await jsonValue(s[3])
+   if(link!==s)return
+   if(now.applied_id!==before.applied_id){
+    s.pending--
+    if(!s.pending)show(now)
+    return
+   }
+  }
+  throw Error('灯板未及时回报新状态，请重新连接。')
+ })
+}
+$('connect').onclick=connect
+$('disconnect').onclick=()=>release(link)
+window.addEventListener('pagehide',()=>release(link))
+
+function draw(hex){
+ ctx.clearRect(0,0,540,540)
+ const gain=st?255/Math.max(st.brightness,1):5
+ for(let i=0;i<324;i++){
+  const x=i%18,y=Math.floor(i/18),v=Math.abs(y-8.5),u=x-8
+  let px=x,py=y
+  for(let n=st?.rotation||0;n>0;n-=90)[px,py]=[17-py,px]
+  const pos=(py*18+px)*6
+  let h=hex&&hex.slice(pos,pos+6)
+  if(!h){
+   if(v>span[x]/2)continue
+   h=u===0&&v<7||Math.abs(Math.abs(u)-v)<.6&&u>=-4&&u<=3||u>0&&u<=3&&Math.abs(u+v-6.5)<.6?'042030':'000000'
+  }
+  if(h[0]==='-')continue
+  const col=h==='000000'?'#1e282e':'rgb('+[0,2,4].map(o=>Math.min(255,Math.round(parseInt(h.slice(o,o+2),16)*gain))).join(',')+')'
+  ctx.fillStyle=ctx.shadowColor=col;ctx.shadowBlur=h==='000000'?0:18
+  ctx.beginPath();if(ctx.roundRect)ctx.roundRect(14+x*29,14+y*29,19,19,4);else ctx.rect(14+x*29,14+y*29,19,19);ctx.fill()
+ }
+}
+function show(j){
+ st=j;$('ctrl').hidden=false;$('wait').hidden=true;$('status').textContent='蓝牙已连接';$('status').classList.add('active')
+ $('mode').textContent=!j.on?'已关灯':j.active?fx[j.effect]:sim[j.simulation]
+ $('power').textContent=j.on?'关灯':'开灯';$('power').className=j.on?'on':''
+ if(document.activeElement!==$('bri')){$('bri').value=j.brightness;$('bri').oninput()}
+ $('color').value=j.color.toLowerCase();$('colorful').setAttribute('aria-pressed',j.colorful)
+ for(const b of $('sim').children)b.setAttribute('aria-pressed',j.on&&!j.active&&b.dataset.k===j.simulation)
+}
+for(const [id,obj] of [['fx',fx],['sim',sim]])Object.keys(obj).forEach((k,i)=>{
+ const b=document.createElement('button');b.dataset.k=k
+ if(id==='sim')b.innerHTML='<b style="--c:#'+colors[i]+'">'+icons[i]+'</b>'
+ b.append(obj[k]);b.onclick=()=>send(id==='fx'?{action:'effect',effect:k}:k==='idle'?{action:'idle'}:{simulation:k});$(id).append(b)
+})
+$('power').onclick=()=>send({on:!st.on})
+$('bri').oninput=()=>$('briv').value=Math.round($('bri').value*100/255)+'%'
+$('bri').onchange=e=>send({brightness:+e.target.value})
+$('color').onchange=e=>send({color:e.target.value.toUpperCase()})
+$('colorful').onclick=()=>send({colorful:!st.colorful})
+$('reset').onclick=()=>{if(confirm('恢复灯板默认亮度、方向和配色？'))send({action:'reset'})}
+draw()
+</script>
+</html>

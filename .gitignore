@@ -1,0 +1,17 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.trae-flower/
+.trae-cn/
+*.log
+.DS_Store
+*.bak
+*.bin
+*.elf
+*.map
+.env*
+device.txt
+endpoint*.json
+hooks.json*
+capture*.json
