@@ -1,5 +1,5 @@
 """[INPUT]: 同目录联动源码、当前用户的 Trae CN 配置和登录启动项。
-[OUTPUT]: 安装或卸载全局小花联动，改写配置前保留原件。
+[OUTPUT]: 安装本机控制台或卸载全局小花联动，改写配置前保留原件。
 [POS]: 仅负责本机部署。事件过滤和蓝牙连接由独立进程承担。
 [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 """
@@ -20,7 +20,7 @@ LABEL = "ai.iterx.trae-flower"
 WINDOWS = sys.platform == "win32"
 PYTHON = ROOT / "venv" / ("Scripts/python.exe" if WINDOWS else "bin/python")
 EVENTS = ("UserPromptSubmit", "PreToolUse", "PostToolUse", "Stop", "Notification")
-SOURCES = ("hook.py", "bridge.py", "lamp.py", "events.py")
+SOURCES = ("hook.py", "bridge.py", "lamp.py", "events.py", "setup_flower.py", "console_server.py", "console.html")
 
 
 # ---- Trae 全局配置。只认本工具的完整命令，保留同组其他命令。 ----
@@ -199,7 +199,10 @@ def main():
     wait_service(install)
     save_config(CONFIG, raw, updated)
     if install:
-        print("小花服务已启动。请在 Trae 设置 → Hooks → 全局 中确认启用。")
+        print("小花服务已启动。TRAE CN 的开关需单独启用。")
+        print("打开 TRAE CN 设置 → Hooks → 全局，核对并打开「已配置的 Hooks」。")
+        launcher = "console.cmd" if WINDOWS else "控制台.command"
+        print(f"双击 {launcher}。在 TRAE 中发起新任务，检查事件数和灯板回执。")
     else:
         print(f"已移除小花启动项和全局命令。保留本机文件 {ROOT}。")
 

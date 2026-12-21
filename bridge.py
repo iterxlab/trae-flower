@@ -1,5 +1,5 @@
-# [INPUT]: 仅从本机接收精简的 TRAE 状态消息，调用 lamp 驱动。
-# [OUTPUT]: 多个工程共用一块小花，空闲释放蓝牙，可自检或导出回读帧。
+# [INPUT]: 本机 TRAE 状态消息、控制台操作和 lamp 蓝牙驱动。
+# [OUTPUT]: 多个工程共用一块小花，空闲释放蓝牙。控制台与自动联动共用真实回执和灯帧。
 # [POS]: 用户级服务。启动项负责拉起，Hook 无须访问蓝牙设备。
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 import asyncio
@@ -15,6 +15,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 sys.path.insert(0, str(ROOT))
+from console_server import ConsoleState, LABELS, serve_console
 from events import Display, KINDS
 from hook import send
 from lamp import Lamp
@@ -44,18 +45,18 @@ def request(action):
 
 
 # --- 在同一个事件循环内接收消息和操作灯板，蓝牙扫描不阻塞新任务。 ---
-class Receiver(asyncio.DatagramProtocol):
+class Receiver(ConsoleState, asyncio.DatagramProtocol):
     def __init__(self, display):
-        self.display = display
+        super().__init__(display)
+        self.console = None
         self.key = secrets.token_hex(24)
         self.shutdown = asyncio.Event()
-        self.state = {"board": "未连接", "confirmed": None, "events": 0}
         self.transport = None
 
     def connection_made(self, transport):
         self.transport = transport
         port = transport.get_extra_info("sockname")[1]
-        write_json(ENDPOINT, {"key": self.key, "port": port})
+        write_json(ENDPOINT, {"key": self.key, "port": port, "console": self.console})
 
     def datagram_received(self, data, address):
         if len(data) > 512 or address[0] != "127.0.0.1":
@@ -64,24 +65,39 @@ class Receiver(asyncio.DatagramProtocol):
             key, message = json.loads(data)
             if key != self.key:
                 return
-            now = time.monotonic()
             if message in ("status", "stop"):
                 if message == "stop":
                     self.shutdown.set()
-                state = dict(self.state, target=self.display.mode(now))
+                state = dict(self.state, target=self.mode(), console=self.console)
                 self.transport.sendto(json.dumps(state).encode(), address)
                 return
             if (isinstance(message, list) and len(message) == 3
                     and all(isinstance(s, str) and len(s) <= 24 for s in message)
                     and message[0] in KINDS):
-                self.display.update(message, now)
-                self.state["events"] += 1
+                self.event(message)
         except (ValueError, TypeError):
             return
 
 
+async def refresh_preview(receiver, lamp):
+    # ---- 预览失败时保留命令回执。下次刷新再读灯帧，任务继续。 ----
+    try:
+        info = await asyncio.wait_for(lamp.status(), 2)
+        receiver.info = info
+        receiver.state["confirmed"] = info.get("simulation")
+        frame = await asyncio.wait_for(lamp.frame(), 2)
+    except Exception:
+        if not lamp.connected:
+            raise
+        if receiver.frame is not None:
+            receiver.log("device", "灯帧读取中断，正在重试")
+        receiver.frame = None
+        return
+    receiver.frame = frame
+
+
 async def drive(receiver, lamp, capture=None):
-    display = receiver.display
+    next_read = 0
     frames = {}
     idle_since = None
     retry_at = 0
@@ -89,43 +105,64 @@ async def drive(receiver, lamp, capture=None):
     reset_needed = False
     while not receiver.shutdown.is_set():
         now = time.monotonic()
-        mode = display.mode(now)
+        mode = receiver.mode()
         if mode != "idle":
             idle_since = None
         elif idle_since is None:
             idle_since = now
         try:
-            if not lamp.connected and now >= retry_at and (
-                    mode != "idle" or (reset_needed and now - idle_since < 60)):
+            if receiver.connected and not lamp.connected:
+                receiver.offline("蓝牙连接已断开")
+            wanted = receiver.pinned or mode != "idle" or (reset_needed and now - idle_since < 60)
+            if not lamp.connected and not wanted:
+                if receiver.release or receiver.state.get("reason"):
+                    receiver.offline("待机，已释放蓝牙")
+                receiver.release = False
+                retry_at = 0
+            if not lamp.connected and wanted and now >= retry_at:
+                receiver.state.update(board="正在连接小花")
                 info = await asyncio.wait_for(lamp.open(), 15)
                 receiver.state.pop("reason", None)
+                receiver.connected = True
+                receiver.info = info
                 receiver.state.update(board=lamp.name, confirmed=lamp.mode)
-                display.connected(time.monotonic())
+                receiver.log("device", "已连接 " + lamp.name)
+                receiver.display.connected(time.monotonic())
+                receiver.demo.connected(time.monotonic())
+                next_read = 0
                 print("已连接", lamp.name, "亮度", info["brightness"], "方向", info["rotation"])
             if lamp.connected:
                 # 连接建立期间可能已经收到下一次提问，始终取最新状态。
                 now = time.monotonic()
-                mode = display.mode(now)
+                mode = receiver.mode()
                 if lamp.mode != mode:
                     reset_needed = True
                     await asyncio.wait_for(lamp.show(mode), 4)
                     receiver.state["confirmed"] = lamp.mode
+                    receiver.frame = receiver.info = None
+                    receiver.log("device", "灯板已确认" + LABELS[mode])
+                    next_read = 0
                     print(time.strftime("%H:%M:%S"), "设备已确认", lamp.mode, flush=True)
                 reset_needed = mode != "idle"
+                if now >= next_read and now - receiver.viewed < 4 and not receiver.release:
+                    await refresh_preview(receiver, lamp)
+                    next_read = time.monotonic() + .45
                 if capture and len(frames.get(mode, [])) < 18:
                     frame = await asyncio.wait_for(lamp.frame(), 3)
                     frames.setdefault(mode, []).append(frame)
                     write_json(capture, frames)
-                if mode == "idle" and idle_since and now - idle_since >= 5:
+                if (not receiver.pinned and receiver.mode() == mode == "idle"
+                        and (receiver.release or (idle_since and now - idle_since >= 5))):
+                    receiver.release = False
                     await lamp.close()
-                    receiver.state["board"] = "待机，已释放蓝牙"
+                    receiver.offline("待机，已释放蓝牙")
         except Exception as exc:
             with suppress(Exception):
                 await lamp.close()
             reason = f"{type(exc).__name__} {str(exc)[:160]}"
             if isinstance(exc, asyncio.TimeoutError) and not str(exc):
                 reason = "连接超时。请检查蓝牙权限，并确认其他电脑已经断开。"
-            receiver.state.update(board="等待重连", confirmed=None, reason=reason)
+            receiver.offline("等待重连", reason)
             print("蓝牙连接异常", type(exc).__name__, str(exc)[:160], flush=True)
             retry_at = time.monotonic() + 2
         try:
@@ -142,6 +179,8 @@ async def serve(capture=None):
     loop = asyncio.get_running_loop()
     receiver = Receiver(Display())
     lamp = Lamp(ROOT)
+    console = await serve_console(receiver)
+    receiver.console = console.sockets[0].getsockname()[1]
     transport, _ = await loop.create_datagram_endpoint(
         lambda: receiver, local_addr=("127.0.0.1", 0))
     if os.name == "posix":
@@ -150,6 +189,8 @@ async def serve(capture=None):
     try:
         await drive(receiver, lamp, capture)
     finally:
+        console.close()
+        await console.wait_closed()
         transport.close()
         ENDPOINT.unlink(missing_ok=True)
         if lamp.connected and lamp.mode and lamp.mode != "idle":
@@ -192,10 +233,18 @@ def main():
         asyncio.run(serve(Path(sys.argv[2]) if action == "capture" else None))
     elif action in ("stop", "status"):
         print(json.dumps(request(action), ensure_ascii=False))
+    elif action == "console":
+        import webbrowser
+        port = request("status").get("console")
+        if not isinstance(port, int) or not 1 <= port <= 65535:
+            sys.exit("请先用新版安装脚本更新小花服务。")
+        url = f"http://127.0.0.1:{port}/"
+        print(url, flush=True)
+        webbrowser.open(url)
     elif action == "demo":
         demo()
     else:
-        sys.exit("用法：bridge.py [status | stop | demo | capture 文件路径]")
+        sys.exit("用法：bridge.py [status | stop | console | demo | capture 文件路径]")
 
 
 if __name__ == "__main__":

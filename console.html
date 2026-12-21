@@ -1,0 +1,370 @@
+<!doctype html>
+<!--
+ [INPUT]: 本机蓝牙服务的 /api/status 快照与 /api/action 命令。
+ [OUTPUT]: 灯板回读、TRAE 联动诊断、手动试灯与事件记录。
+ [POS]: 本机控制台。浏览器只请求同源服务，蓝牙连接由后台独占。
+ [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
+-->
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TRAE 小花 · 本机控制台</title>
+<link rel="icon" href="data:,">
+<style>
+:root{color-scheme:dark;--mint:#53f6a4;--dim:#a1aeaf;--line:#283236;--amber:#f9c26e;--red:#ff8e88;--blue:#8ec4ff;--mono:ui-monospace,SFMono-Regular,Consolas,monospace}
+*{box-sizing:border-box}
+body{margin:0;color:#f1f7f5;background:#0b0f12;font:14px/1.55 system-ui,"PingFang SC","Microsoft YaHei",sans-serif}
+button{color:inherit;font:inherit;font-weight:550;cursor:pointer;background:#1a2226;border:1px solid #323e43;border-radius:9px;padding:8px 14px;min-height:39px;transition:background .15s,border-color .15s}
+button:not(:disabled):hover{background:#242f32;border-color:#536361}
+button:focus-visible{outline:2px solid var(--mint);outline-offset:3px}
+button:disabled{opacity:.5;cursor:default}
+button.primary{color:#082215;background:var(--mint);border-color:transparent;font-weight:650}
+button.primary:not(:disabled):hover{background:#82ffbd}
+svg{display:block;flex:none}
+h1,h2,p,figure,dl,dd,ol{margin:0}
+h1,h2,.bar,.brand,.controls,.signal,.log li{display:flex;align-items:center}
+h1,h2{font-size:16px;gap:9px;font-weight:600;letter-spacing:.02em}
+h2 svg{color:var(--dim)}
+.bar{justify-content:space-between;gap:12px}
+.wrap{width:min(1090px,93%);margin:auto}
+header{border-bottom:1px solid #20292d;background:#0e1316}
+header .wrap{min-height:73px}
+.brand{font-size:18px;gap:9px;font-weight:650;letter-spacing:.01em}
+.brand b{font:800 21px/1 system-ui,sans-serif;letter-spacing:.035em}
+.brand i{width:1px;height:18px;background:#425054;margin:0 6px}
+.brand small{color:var(--dim);font-size:14px;font-weight:450}
+.signal{gap:8px;font-size:13px;font-weight:550}
+.signal:before{content:"";display:inline-block;width:7px;height:7px;background:currentColor;border-radius:50%;box-shadow:0 0 0 4px color-mix(in srgb,currentColor 10%,transparent)}
+.signal time{margin-left:10px;font:12px var(--mono);color:var(--dim)}
+[data-tone="ok"]{color:var(--mint)}
+[data-tone="warn"]{color:var(--amber)}
+[data-tone="error"]{color:var(--red)}
+[data-tone="off"]{color:var(--dim)}
+main{padding:26px 0}
+.grid{display:grid;grid-template-columns:1.28fr 1fr;gap:18px}
+section{min-width:0;background:#11171a;border:1px solid var(--line);border-radius:17px;padding:22px;box-shadow:0 5px 16px #0001}
+section>.bar{min-height:39px}
+.caption,.hint,.step p,dt,.log time{font-size:13px;color:var(--dim)}
+.caption{font-weight:450;letter-spacing:0}
+.screen{margin:18px 0 21px;padding:26px 20px;display:grid;grid-template-columns:minmax(0,1.8fr) minmax(126px,1fr);align-items:center;gap:24px;border-radius:13px;border:1px solid #222d30;background:radial-gradient(ellipse at 29% 42%,#11252180,transparent 58%),#0a0f12}
+figure{min-width:0;text-align:center}
+canvas{display:block;margin:auto;width:min(94%,229px);aspect-ratio:1;border-radius:50%;background:#090e12;box-shadow:0 0 0 3px #090d10,0 0 0 8px #202b2f,0 0 0 9px #435054,0 14px 32px #05070790}
+figcaption{margin-top:22px;font-size:12px}
+dl>div{padding:12px 0;border-bottom:1px solid #222c30}
+dl>div:first-child{padding-top:0}
+dl>div:last-child{border-bottom:0;padding-bottom:0}
+dd{font:600 19px/1.5 var(--mono);margin-top:2px}
+dd small{color:var(--dim);font-size:12px;font-weight:400}
+#mode{font:600 21px/1.45 system-ui,sans-serif;overflow-wrap:anywhere}
+.controls{gap:8px;flex-wrap:wrap}
+.controls button{flex:1 0 68px;padding:8px 6px;font-size:13px;white-space:nowrap}
+.controls button:before{content:"";display:inline-block;width:7px;height:7px;border-radius:2px;background:var(--color);margin-right:7px;vertical-align:2px}
+.controls button[aria-pressed=true]{border-color:var(--color);color:var(--color)}
+.controls button[data-action=idle]:before{display:none}
+.test h2{font-size:14px;margin-bottom:12px}
+.hint{margin-top:11px}
+#error{color:var(--red);margin-top:8px;overflow-wrap:anywhere}
+.flow{display:flex;flex-direction:column}
+.flow ol,.log{padding:0;list-style:none}
+.flow ol{flex:1;display:grid;align-content:space-evenly;padding:8px 0 16px}
+.step{position:relative;padding:14px 0 14px 37px;min-width:0}
+.step:before{position:absolute;content:"";left:10px;top:-50%;height:100%;width:1px;background:#2e393c}
+.step:first-child:before{display:none}
+.step i{display:grid;place-items:center;position:absolute;left:0;top:calc(50% - 11px);width:22px;height:22px;background:#11171a;border:1px solid currentColor;border-radius:50%;font:12px var(--mono);z-index:1;box-shadow:0 0 0 5px #11171a}
+.step strong{font-weight:550;font-size:15px}
+.step .value{font-size:13px;font-weight:550;text-align:right}
+.step p{margin-top:5px;overflow-wrap:anywhere}
+.tip{padding:14px 16px;border:1px solid #2b383c;border-radius:11px;background:#182124}
+.tip strong{font-size:14px;font-weight:600}
+.tip p{margin-top:4px;color:#c1cdcc;font-size:13px;overflow-wrap:anywhere}
+.records{margin-top:18px;padding-top:16px;padding-bottom:14px}
+.log{margin-top:10px;max-height:300px;overflow:auto}
+.log li{gap:18px;border-top:1px solid #242e32;padding:11px 0}
+.log time{font:12px var(--mono)}
+.log span{overflow-wrap:anywhere}
+.log b{padding:2px 8px;font-size:12px;font-weight:550;color:var(--dim);background:#263034;border-radius:5px;min-width:60px;text-align:center;flex:none}
+.log [data-kind=trae]{color:var(--mint);background:#163426}
+.log [data-kind=device]{color:var(--blue);background:#182c3f}
+.log [data-kind=manual]{color:var(--amber);background:#322a20}
+.log [data-kind=demo]{color:#ccacff;background:#2e2339}
+.empty{padding:20px 0;color:var(--dim);text-align:center;border-top:1px solid var(--line)}
+@media(max-width:980px){
+ .grid{grid-template-columns:1.12fr 1fr;gap:14px}
+ section{padding:18px}
+ .screen{padding:26px 14px;gap:15px}
+ .controls{display:grid;grid-template-columns:repeat(3,1fr)}
+}
+@media(max-width:790px){
+ .wrap{width:min(600px,93%)}
+ .grid{grid-template-columns:1fr}
+ main{padding-top:16px}
+ .signal time{display:none}
+ .step{padding:13px 0 13px 36px}
+ .records{margin-top:14px}
+ .log li{gap:10px;font-size:13px}
+}
+@media(max-width:500px){
+ .brand small,.brand i{display:none}
+ .brand{gap:7px;font-size:16px}
+ .brand b{font-size:18px}
+ header .wrap{min-height:60px}
+ section{padding:15px}
+ h1,h2{font-size:15px}
+ .screen{grid-template-columns:minmax(0,1fr) 91px;padding:23px 12px 20px;gap:18px;margin:14px 0 16px}
+ dd,#mode{font-size:16px}
+ dl>div{padding:9px 0}
+ .caption{font-size:12px}
+ .log li{display:grid;grid-template-columns:auto auto 1fr;gap:8px}
+ .log b{padding:2px 4px;min-width:46px}
+ .signal{font-size:12px}
+}
+</style>
+</head>
+<body>
+<header>
+ <div class="wrap bar">
+  <div class="brand">
+   <svg width="30" height="23" viewBox="0 0 28 20" fill="#53f6a4" aria-hidden="true"><path d="M0 0H28V20H4V16H24V4H4V16H0ZM8 10l3-3 3 3-3 3zm8 0 3-3 3 3-3 3z"/></svg>
+   <b>TRAE</b>小花<i></i><small>本机控制台</small>
+  </div>
+  <div class="signal" id="signal" data-tone="off"><span id="summary" role="status">正在读取</span><time id="updated" title="最近一次读取本机服务的时间"></time></div>
+ </div>
+</header>
+<main class="wrap">
+ <div class="grid">
+  <section>
+   <div class="bar">
+    <h1>灯板回读 <span class="caption">240 灯</span></h1>
+    <button id="link" class="primary" disabled>连接小花</button>
+   </div>
+   <div class="screen">
+    <figure>
+     <canvas id="led" width="540" height="540" aria-label="小花灯板回读的灯珠颜色"></canvas>
+     <figcaption id="frame" data-tone="off">未收到灯帧</figcaption>
+    </figure>
+    <dl>
+     <div><dt>灯板状态</dt><dd id="mode">—</dd></div>
+     <div><dt>亮度</dt><dd><span id="brightness">—</span> <small>/ 255</small></dd></div>
+     <div><dt>帧率</dt><dd><span id="fps">—</span> <small>FPS</small></dd></div>
+    </dl>
+   </div>
+   <div class="test">
+    <h2>手动试灯</h2>
+    <div class="controls">
+     <button data-action="working" style="--color:#69e8cb" disabled>执行中</button>
+     <button data-action="approval" style="--color:#ffdc68" disabled>等回答</button>
+     <button data-action="paused" style="--color:#ccacff" disabled>等确认</button>
+     <button data-action="success" style="--color:#53f6a4" disabled>完成</button>
+     <button data-action="error" style="--color:#ff8e88" disabled>出错</button>
+     <button data-action="idle" style="--color:#a1aeaf" disabled>回到待机</button>
+    </div>
+    <p class="hint" id="hint">试灯不计入 TRAE 事件。</p>
+    <p id="error" role="alert" hidden></p>
+   </div>
+  </section>
+  <section class="flow">
+   <div class="bar">
+    <h2>联动检查</h2>
+    <span class="caption">TRAE → 本机 → 蓝牙</span>
+   </div>
+   <ol>
+    <li class="step" id="hooks">
+     <i>1</i><div class="bar"><strong>全局 Hooks</strong><span class="value">—</span></div>
+     <p>TRAE 设置 → Hooks → 全局</p>
+    </li>
+    <li class="step" id="events">
+     <i>2</i><div class="bar"><strong>TRAE 事件</strong><span class="value">—</span></div>
+     <p>等待本机服务</p>
+    </li>
+    <li class="step" id="service">
+     <i>3</i><div class="bar"><strong>本机服务</strong><span class="value">—</span></div>
+     <p>正在读取状态</p>
+    </li>
+    <li class="step" id="device">
+     <i>4</i><div class="bar"><strong>蓝牙与灯板回执</strong><span class="value">—</span></div>
+     <p>等待读取</p>
+    </li>
+   </ol>
+   <div class="tip"><strong id="tipTitle">正在检查联动</strong><p id="tipBody">请保持小花通电。</p></div>
+  </section>
+ </div>
+ <section class="records">
+  <div class="bar"><h2>最近记录</h2><span class="caption">最新在前 · 本机时间</span></div>
+  <ol class="log" id="log"></ol>
+  <p class="empty" id="empty">正在读取记录</p>
+ </section>
+</main>
+<script>
+'use strict'
+const $=id=>document.getElementById(id)
+const labels={idle:'待机',working:'执行中',approval:'等回答',paused:'等确认',success:'完成',error:'出错',quota:'额度不足',offline:'离线',demo:'轮播'}
+const sources={auto:'自动联动',manual:'手动试灯',demo:'演示'}
+const kinds={trae:'TRAE',manual:'手动',device:'灯板',system:'系统',demo:'演示'}
+const buttons=document.querySelectorAll('[data-action]')
+const ctx=$('led').getContext('2d')
+const span=[4,8,12,14,14,16,16,18,18,18,18,16,16,14,14,12,8,4]
+let state=null,busy=false,timer,request,logKey
+
+// ---- 按物理列读取 RGB，再按灯板朝向反转坐标。缺帧时保留暗灯位。 ----
+function draw(frame,info){
+ const valid=Array.isArray(frame)&&frame.length===720
+ const gain=255/Math.max(1,info?.brightness??255)
+ ctx.clearRect(0,0,540,540)
+ let i=0
+ for(let x=0;x<18;x++){
+  const top=(18-span[x])/2
+  for(let y=top;y<top+span[x];y++,i+=3){
+   let u=x,v=y
+   for(let r=[90,180,270].includes(info?.rotation)?info.rotation:0;r>0;r-=90)[u,v]=[v,17-u]
+   const lit=valid&&(frame[i]||frame[i+1]||frame[i+2])
+   const color=lit?'rgb('+frame.slice(i,i+3).map(n=>Math.min(255,Math.round(n*gain))).join(',')+')':'#1e282e'
+   ctx.fillStyle=ctx.shadowColor=color
+   ctx.shadowBlur=lit?18:0
+   ctx.beginPath()
+   if(ctx.roundRect)ctx.roundRect(14+u*29,14+v*29,19,19,4)
+   else ctx.rect(14+u*29,14+v*29,19,19)
+   ctx.fill()
+  }
+ }
+ $('frame').textContent=valid?'已读取灯帧':'未收到灯帧'
+ $('frame').dataset.tone=valid?'ok':'off'
+ $('mode').textContent=info?.on===false?'已关灯':labels[info?.simulation]||'—'
+ $('brightness').textContent=info?.brightness??'—'
+ $('fps').textContent=info?.fps??'—'
+}
+
+function step(id,tone,value,detail){
+ const node=$(id)
+ node.querySelector('i').dataset.tone=tone
+ const result=node.querySelector('.value')
+ result.dataset.tone=tone
+ result.textContent=value
+ node.querySelector('p').textContent=detail
+}
+function report(tone,summary,title,body){
+ $('signal').dataset.tone=tone
+ if($('summary').textContent!==summary)$('summary').textContent=summary
+ $('tipTitle').textContent=title
+ $('tipTitle').dataset.tone=tone
+ $('tipBody').textContent=body
+}
+
+// ---- 设备确认只证明本条指令。手动或演示回执不能证明 TRAE 联动。 ----
+function diagnose(s){
+ const accepted=s.connected&&s.confirmed&&s.confirmed===s.target
+ const source=sources[s.source]||'未知来源'
+ const goal=labels[s.target]||'—'
+ const ack=s.connected&&s.confirmed?labels[s.confirmed]:''
+ step('hooks',s.configured===5?'ok':'warn',s.configured+' / 5 已配置',s.events?'已收到任务事件':'TRAE 设置 → Hooks → 全局 · 请核对开关')
+ step('events',s.events?'ok':'warn',s.events+' 条',s.last_event?s.last_event.time+' · '+s.last_event.name:'本次服务启动后未收到 TRAE 事件')
+ step('service','ok','运行中',source+' · 目标为'+goal)
+ const device=s.connected?(ack?'已确认'+ack:'等待回执'):(s.pinned?'连接中':'未连接')
+ step('device',accepted?'ok':s.reason?'error':'off',device,s.reason||[s.board,s.connected&&s.info?.applied_id!=null?'指令 #'+s.info.applied_id:''].filter(Boolean).join(' · '))
+ if(s.reason)return report('error','蓝牙连接异常','检查小花的蓝牙连接',s.reason)
+ if(s.configured<5)return report('warn','Hooks 配置不完整','补全全局 Hooks','重新运行小花安装脚本，再到 TRAE 的全局 Hooks 检查开关。')
+ if(!s.events)return report('warn','等待 TRAE 事件','还没收到 TRAE 的任务','在 TRAE CN 设置 → Hooks → 全局，打开「已配置的 Hooks」。再用内置智能体发起新任务。')
+ if(!s.connected)return s.pinned||s.target!=='idle'
+  ?report('warn','等待蓝牙连接','正在等待灯板','请保持小花通电，关闭占用它的蓝牙页面。')
+  :report('off','等待下一条任务','本机已收到 TRAE 事件','当前蓝牙未连接。可点击「连接小花」单独检查灯板。')
+ if(!accepted)return report('warn','等待灯板回执','等待灯板确认'+goal,'本机目标已更新。收到灯板回执后，此处会显示确认结果。')
+ if(s.source!=='auto')return report('ok',source+'已确认','灯板已确认'+goal,'当前指令来自'+source+'。下一条 TRAE 任务会优先显示。')
+ if(s.target==='idle')return report('ok','小花待机中','灯板已确认待机','发送一条 TRAE 任务，查看事件和灯板回执是否同步更新。')
+ report('ok','TRAE 联动中','灯板已确认'+goal,'当前目标与灯板回执一致。下方记录可查看每一步的来源和时间。')
+}
+
+function historyRows(rows){
+ const key=JSON.stringify(rows)
+ if(key===logKey)return
+ logKey=key
+ $('empty').hidden=!!rows?.length
+ $('empty').textContent=rows?'暂无记录。发起 TRAE 任务或手动试灯后，可在这里查看。':'本机服务未连接，暂时无法读取记录。'
+ $('log').replaceChildren(...(rows||[]).map(row=>{
+  const li=document.createElement('li'),time=document.createElement('time'),source=document.createElement('b'),text=document.createElement('span')
+  time.textContent=row.time
+  source.dataset.kind=row.kind
+  source.textContent=kinds[row.kind]||'其他'
+  text.textContent=row.message
+  li.append(time,source,text)
+  return li
+ }))
+}
+function controls(){
+ const active=state?.source==='auto'&&state.target!=='idle'
+ const release=state?.connected||state?.pinned
+ $('link').textContent=state?.connected?'释放蓝牙':state?.pinned?'取消连接':'连接小花'
+ $('link').classList.toggle('primary',!release)
+ $('link').disabled=!state||busy||(active&&release)
+ for(const button of buttons){
+  button.disabled=!state||busy||active
+  button.setAttribute('aria-pressed',String(!!(state?.connected&&state.source==='manual'&&state.confirmed===button.dataset.action&&state.target===state.confirmed)))
+ }
+ $('hint').textContent=active?'TRAE 任务优先显示，结束后可手动试灯。':'手动试灯不计入 TRAE 事件。'
+}
+function render(s){
+ state=s
+ controls()
+ draw(s?.connected?s.frame:null,s?.connected?s.info:null)
+ historyRows(s?.history)
+ if(s){
+  $('updated').textContent=new Date().toLocaleTimeString('zh-CN',{hour12:false})
+  diagnose(s)
+ }else{
+  $('updated').textContent=''
+  step('hooks','off','—','无法读取配置')
+  step('events','off','—','无法读取事件')
+  step('service','error','无法访问','正在重试')
+  step('device','off','—','无法读取灯板')
+  report('error','服务失联','无法连接本机服务','页面会自动重试。若服务已重启，请重新双击控制台启动脚本。')
+ }
+}
+
+// ---- 每次只保留一个轮询。提交后立即获取新快照，避免旧请求覆盖。 ----
+async function refresh(){
+ clearTimeout(timer)
+ request?.abort()
+ const current=request=new AbortController()
+ const timeout=setTimeout(()=>current.abort(),4000)
+ try{
+  const response=await fetch('/api/status',{cache:'no-store',signal:current.signal})
+  if(!response.ok)throw Error()
+  const data=await response.json()
+  if(request===current)render(data)
+ }catch{
+  if(request===current)render(null)
+ }finally{
+  clearTimeout(timeout)
+  if(request===current)timer=setTimeout(refresh,900)
+ }
+}
+async function send(action){
+ if(busy||!state)return
+ busy=true
+ controls()
+ $('error').hidden=true
+ const pending=new AbortController()
+ const timeout=setTimeout(()=>pending.abort(),5000)
+ try{
+  const response=await fetch('/api/action',{method:'POST',headers:{'Content-Type':'application/json','X-Flower':'console'},body:JSON.stringify({action}),signal:pending.signal})
+  const result=await response.json()
+  if(!response.ok||!result.ok){
+   $('error').textContent=result.error||'本机服务未接受指令。'
+   $('error').hidden=false
+  }
+ }catch{
+  $('error').textContent='未收到本机服务的响应，请核对下方记录。'
+  $('error').hidden=false
+ }finally{
+  clearTimeout(timeout)
+  await refresh()
+  busy=false
+  controls()
+ }
+}
+$('link').onclick=()=>send(state?.connected||state?.pinned?'release':'connect')
+for(const button of buttons)button.onclick=()=>send(button.dataset.action)
+draw(null,null)
+refresh()
+</script>
+</body>
+</html>
