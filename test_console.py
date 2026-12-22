@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import AsyncMock, patch
 
 import setup_flower
-from bridge import Receiver, drive
+from bridge import Receiver, drive, refresh_preview
 from console_server import serve_console
 from events import Display
 
@@ -126,6 +126,28 @@ class LocalHTTPTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn(self.rx.key.encode(), data)
         head, body = data.split(b"\r\n\r\n")
         return int(head.split()[1]), body
+
+    async def test_two_valid_frame_reads_can_take_over_two_seconds(self):
+        # 两次顺序读取各自未超时，完整的一帧仍可用。
+        async def two_reads():
+            await asyncio.sleep(1.1)
+            await asyncio.sleep(1.1)
+            return [7] * 720
+        lamp = AsyncMock(connected=True, mode="idle")
+        lamp.status.return_value = {"simulation": "idle"}
+        lamp.frame.side_effect = two_reads
+        await refresh_preview(self.rx, lamp)
+        self.assertEqual(len(self.rx.frame or []), 720)
+
+    async def test_task_preempts_pending_frame(self):
+        lamp = AsyncMock(connected=True, mode="idle")
+        async def read_status():
+            self.rx.event(["start", "new", ""])
+            return {"simulation": "idle"}
+        lamp.status.side_effect = read_status
+        await refresh_preview(self.rx, lamp)
+        self.assertEqual(self.rx.mode(), "working")
+        lamp.frame.assert_not_awaited()
 
     async def test_bad_frame_does_not_interrupt_task(self):
         self.rx.event(["start", "a", ""])

@@ -1,5 +1,5 @@
 # [INPUT]: 新旧小花广播名、原有的蓝牙服务、控制命令与两段灯珠数据。
-# [OUTPUT]: 按状态切换动画，核对板端回执，按需采集 240 颗灯珠的颜色。
+# [OUTPUT]: 区分已绑定设备重连与首次配对，核对回执并读取 240 颗灯珠的颜色。
 # [POS]: 蓝牙连接只在此处创建。显示规则、TRAE 输入都留在上层。
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 import asyncio
@@ -24,13 +24,23 @@ class Lamp:
     def connected(self):
         return self.client is not None and self.client.is_connected
 
-    async def open(self):
+    @property
+    def bound(self):
+        return self.binding.is_file()
+
+    async def open(self, *, bound_only=False):
         from bleak import BleakClient, BleakScanner
 
-        if self.binding.exists():
+        if self.bound:
             address = self.binding.read_text(encoding="utf-8").strip()
+            if not address:
+                raise ValueError("小花绑定记录为空，请重新绑定")
             device = await BleakScanner.find_device_by_address(
                 address, service_uuids=[SERVICE], timeout=4)
+            if device and device.address.casefold() != address.casefold():
+                raise ValueError("蓝牙设备与绑定记录不一致")
+        elif bound_only:
+            raise FileNotFoundError("未绑定小花，请先在控制台连接")
         else:
             found = await BleakScanner.discover(
                 service_uuids=[SERVICE], return_adv=True, timeout=3.5)
@@ -49,7 +59,8 @@ class Lamp:
                 or info.get("led_count") != 240 or "simulation" not in info):
             raise ValueError("设备与小花 240 灯协议不匹配")
         self.mode = info["simulation"]
-        self.binding.write_text(device.address, encoding="utf-8")
+        if not self.bound and not bound_only:
+            self.binding.write_text(device.address, encoding="utf-8")
         return info
 
     async def close(self):

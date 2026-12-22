@@ -173,6 +173,7 @@ class LampTest(unittest.IsolatedAsyncioTestCase):
         now = asyncio.get_running_loop().time()
         rx.display.update(["stop", "a", ""], now - 2)
         class FakeLamp:
+            bound = False
             connected = False
             mode = "idle"
             name = "test"
@@ -230,6 +231,7 @@ class LampTest(unittest.IsolatedAsyncioTestCase):
         calls = []
 
         class FakeLamp:
+            bound = False
             connected = False
             mode = "idle"
             name = "test"

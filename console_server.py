@@ -1,5 +1,5 @@
 # [INPUT]: 本机安装命令、TRAE 事件、蓝牙驱动回读与同源页面请求。
-# [OUTPUT]: 仅在本机开放控制台。返回脱敏状态和灯帧，按来源记录最近 30 条变化。
+# [OUTPUT]: 仅在本机开放控制台。返回自动连接状态、灯帧和最近 30 条记录。
 # [POS]: 与 bridge 共用事件循环。控制台只提交目标，驱动独占蓝牙连接。
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 import asyncio
@@ -43,6 +43,7 @@ class ConsoleState:
         self.history = deque(maxlen=30)
         self.state = {"board": "未连接", "confirmed": None, "events": 0}
         self.connected = self.pinned = self.release = False
+        self.auto_connect = False
         self.info = self.frame = None
         self.viewed = float("-inf")
         self.log("system", "本机服务已启动")
@@ -75,6 +76,8 @@ class ConsoleState:
             raise ValueError("TRAE 任务正在显示，请等待任务结束。")
         self.viewed = time.monotonic()
         self.release = action == "release"
+        if self.release:
+            self.auto_connect = False
         self.pinned = not self.release
         if action != "connect":
             self.demo = Display()
@@ -110,6 +113,7 @@ class ConsoleState:
         mode, source = self.target()
         return dict(self.state, target=mode, source=source, configured=configured(),
                     connected=self.connected, pinned=self.pinned, last_event=self.last_event,
+                    auto_connect=self.auto_connect,
                     info=self.info, frame=self.frame, history=list(self.history))
 
 

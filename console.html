@@ -1,7 +1,7 @@
 <!doctype html>
 <!--
  [INPUT]: 本机蓝牙服务的 /api/status 快照与 /api/action 命令。
- [OUTPUT]: 灯板回读、TRAE 联动诊断、手动试灯与事件记录。
+ [OUTPUT]: 蓝牙自动连接状态、灯板回读、TRAE 联动诊断与手动试灯。
  [POS]: 本机控制台。浏览器只请求同源服务，蓝牙连接由后台独占。
  [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 -->
@@ -259,17 +259,21 @@ function diagnose(s){
  step('hooks',s.configured===5?'ok':'warn',s.configured+' / 5 已配置',s.events?'已收到任务事件':'TRAE 设置 → Hooks → 全局 · 请核对开关')
  step('events',s.events?'ok':'warn',s.events+' 条',s.last_event?s.last_event.time+' · '+s.last_event.name:'本次服务启动后未收到 TRAE 事件')
  step('service','ok','运行中',source+' · 目标为'+goal)
- const device=s.connected?(ack?'已确认'+ack:'等待回执'):(s.pinned?'连接中':'未连接')
+ const device=s.connected?(ack?'已确认'+ack:'等待回执'):(s.pinned?'连接中':s.auto_connect?'自动连接中':'未连接')
  step('device',accepted?'ok':s.reason?'error':'off',device,s.reason||[s.board,s.connected&&s.info?.applied_id!=null?'指令 #'+s.info.applied_id:''].filter(Boolean).join(' · '))
  if(s.reason)return report('error','蓝牙连接异常','检查小花的蓝牙连接',s.reason)
  if(s.configured<5)return report('warn','Hooks 配置不完整','补全全局 Hooks','重新运行小花安装脚本，再到 TRAE 的全局 Hooks 检查开关。')
+ if(!s.connected&&s.auto_connect)return report('warn','正在自动连接','等待已绑定的小花','给小花通电，保持电脑蓝牙开启。若另一台电脑正在使用它，请先在那台电脑上释放蓝牙。')
+ if(!s.connected&&!s.pinned&&s.board==='待机，已释放蓝牙')return report('off','蓝牙已释放','已暂停自动连接','点击「连接小花」或发起新的 TRAE 任务即可重新连接。')
+ if(s.connected&&s.info?.on===false)return report('warn','蓝牙已连接','小花已关灯','长按花盆按钮约 1 秒开灯。')
+ if(!s.events&&s.connected&&accepted&&s.target==='idle')return report('ok','蓝牙已连接','小花正在待机','关闭控制台后仍保持蓝牙连接。等待第一条 TRAE 任务。')
  if(!s.events)return report('warn','等待 TRAE 事件','还没收到 TRAE 的任务','在 TRAE CN 设置 → Hooks → 全局，打开「已配置的 Hooks」。再用内置智能体发起新任务。')
  if(!s.connected)return s.pinned||s.target!=='idle'
   ?report('warn','等待蓝牙连接','正在等待灯板','请保持小花通电，关闭占用它的蓝牙页面。')
   :report('off','等待下一条任务','本机已收到 TRAE 事件','当前蓝牙未连接。可点击「连接小花」单独检查灯板。')
  if(!accepted)return report('warn','等待灯板回执','等待灯板确认'+goal,'本机目标已更新。收到灯板回执后，此处会显示确认结果。')
  if(s.source!=='auto')return report('ok',source+'已确认','灯板已确认'+goal,'当前指令来自'+source+'。下一条 TRAE 任务会优先显示。')
- if(s.target==='idle')return report('ok','小花待机中','灯板已确认待机','发送一条 TRAE 任务，查看事件和灯板回执是否同步更新。')
+ if(s.target==='idle')return report('ok','小花待机中','灯板已确认待机','关闭控制台后仍保持蓝牙连接。断电再通电，后台会自动重连。')
  report('ok','TRAE 联动中','灯板已确认'+goal,'当前目标与灯板回执一致。下方记录可查看每一步的来源和时间。')
 }
 
@@ -291,8 +295,8 @@ function historyRows(rows){
 }
 function controls(){
  const active=state?.source==='auto'&&state.target!=='idle'
- const release=state?.connected||state?.pinned
- $('link').textContent=state?.connected?'释放蓝牙':state?.pinned?'取消连接':'连接小花'
+ const release=state?.connected||state?.pinned||state?.auto_connect
+ $('link').textContent=state?.connected?'释放蓝牙':state?.pinned?'取消连接':state?.auto_connect?'暂停重连':'连接小花'
  $('link').classList.toggle('primary',!release)
  $('link').disabled=!state||busy||(active&&release)
  for(const button of buttons){
@@ -361,7 +365,7 @@ async function send(action){
   controls()
  }
 }
-$('link').onclick=()=>send(state?.connected||state?.pinned?'release':'connect')
+$('link').onclick=()=>send(state?.connected||state?.pinned||state?.auto_connect?'release':'connect')
 for(const button of buttons)button.onclick=()=>send(button.dataset.action)
 draw(null,null)
 refresh()

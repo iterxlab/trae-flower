@@ -1,5 +1,5 @@
 # [INPUT]: TRAE IDE 的事件名、通知类别、工具名和两个标识符。
-# [OUTPUT]: 仅含事件类型和匿名标识的消息，以及所有会话共用的灯板状态。
+# [OUTPUT]: 匿名任务状态和会话优先级，记录完成动画是否已在灯板显示。
 # [POS]: Hook 与蓝牙进程共用的事件规则。这里只决定显示内容。
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 from dataclasses import dataclass, field
@@ -62,11 +62,14 @@ class Display:
         self.sessions = {}
         self.ended = {}
         self.success_at = float("-inf")
+        self.success_shown = False
         self.error_until = 0
 
     def connected(self, now):
         # 首次扫描会耗时数秒。短任务在连接期间结束时，补足一次完成动画。
-        if not self.sessions and 0 <= now - self.success_at < 15:
+        if self.success_shown:
+            self.success_at = float("-inf")
+        elif not self.sessions and 0 <= now - self.success_at < 15:
             self.success_at = now
 
     def update(self, message, now):
@@ -81,6 +84,7 @@ class Display:
             self.ended[sid] = (now, kind)
             previous_session = self.sessions.pop(sid, None)
             if not self.sessions:
+                self.success_shown = False
                 self.success_at = now + (self.STOP_GRACE if kind == "stop" else 0)
                 if previous_session and previous_session.error_until > now:
                     self.success_at = float("-inf")

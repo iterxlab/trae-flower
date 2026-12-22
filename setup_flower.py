@@ -202,7 +202,8 @@ def main():
         print("小花服务已启动。TRAE CN 的开关需单独启用。")
         print("打开 TRAE CN 设置 → Hooks → 全局，核对并打开「已配置的 Hooks」。")
         launcher = "console.cmd" if WINDOWS else "控制台.command"
-        print(f"双击 {launcher}。在 TRAE 中发起新任务，检查事件数和灯板回执。")
+        print(f"双击 {launcher}，首次使用时点「连接小花」。下次通电会自动连接这块灯板。")
+        print("在 TRAE 中发起新任务，检查事件数和灯板回执。")
     else:
         print(f"已移除小花启动项和全局命令。保留本机文件 {ROOT}。")
 

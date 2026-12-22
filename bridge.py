@@ -1,5 +1,5 @@
 # [INPUT]: 本机 TRAE 状态消息、控制台操作和 lamp 蓝牙驱动。
-# [OUTPUT]: 多个工程共用一块小花，空闲释放蓝牙。控制台与自动联动共用真实回执和灯帧。
+# [OUTPUT]: 已绑定的小花通电后自动连接。TRAE 和控制台串行使用同一条蓝牙连接。
 # [POS]: 用户级服务。启动项负责拉起，Hook 无须访问蓝牙设备。
 # [PROTOCOL]: 变更时更新此头部，然后检查 CLAUDE.md
 import asyncio
@@ -85,7 +85,10 @@ async def refresh_preview(receiver, lamp):
         info = await asyncio.wait_for(lamp.status(), 2)
         receiver.info = info
         receiver.state["confirmed"] = info.get("simulation")
-        frame = await asyncio.wait_for(lamp.frame(), 2)
+        # 一帧要顺序读取两段。状态变化时先让出蓝牙通道给任务。
+        if receiver.mode() != lamp.mode or receiver.release:
+            return
+        frame = await asyncio.wait_for(lamp.frame(), 4)
     except Exception:
         if not lamp.connected:
             raise
@@ -96,54 +99,73 @@ async def refresh_preview(receiver, lamp):
     receiver.frame = frame
 
 
+async def open_lamp(receiver, lamp, bound_only):
+    # ---- 扫描和连接期间可取消。停服或用户让出蓝牙时，不继续等待设备。 ----
+    opening = lamp.open(bound_only=True) if bound_only else lamp.open()
+    task = asyncio.create_task(asyncio.wait_for(opening, 15))
+    try:
+        while not task.done():
+            await asyncio.wait((task,), timeout=.2)
+            if receiver.release or (receiver.shutdown.is_set() and not task.done()):
+                return None
+        return task.result()
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def drive(receiver, lamp, capture=None):
-    next_read = 0
     frames = {}
-    idle_since = None
-    retry_at = 0
-    # 中途断开后，即使任务已经完成，也要向曾经点亮的板补发待机。
-    reset_needed = False
+    next_read = retry_at = 0
+    receiver.auto_connect = lamp.bound
     while not receiver.shutdown.is_set():
         now = time.monotonic()
         mode = receiver.mode()
-        if mode != "idle":
-            idle_since = None
-        elif idle_since is None:
-            idle_since = now
         try:
             if receiver.connected and not lamp.connected:
-                receiver.offline("蓝牙连接已断开")
-            wanted = receiver.pinned or mode != "idle" or (reset_needed and now - idle_since < 60)
+                receiver.offline("蓝牙已断开，正在重连")
+                await lamp.close()
+            # 只有已绑定的设备可以在空闲时连接。后台绝不按名称另选一块。
+            foreground = receiver.pinned or mode != "idle"
+            wanted = foreground or receiver.auto_connect
             if not lamp.connected and not wanted:
                 if receiver.release or receiver.state.get("reason"):
                     receiver.offline("待机，已释放蓝牙")
                 receiver.release = False
                 retry_at = 0
             if not lamp.connected and wanted and now >= retry_at:
-                receiver.state.update(board="正在连接小花")
-                info = await asyncio.wait_for(lamp.open(), 15)
+                background = not foreground
+                if receiver.state["board"] not in ("等待重连", "等待小花通电"):
+                    receiver.state.update(board="正在连接小花")
+                info = await open_lamp(receiver, lamp, background)
+                if info is None:
+                    await lamp.close()
+                    continue
                 receiver.state.pop("reason", None)
                 receiver.connected = True
+                receiver.auto_connect = lamp.bound
                 receiver.info = info
                 receiver.state.update(board=lamp.name, confirmed=lamp.mode)
-                receiver.log("device", "已连接 " + lamp.name)
+                receiver.log("device", ("蓝牙自动连接 " if background else "已连接 ") + lamp.name)
                 receiver.display.connected(time.monotonic())
                 receiver.demo.connected(time.monotonic())
-                next_read = 0
+                next_read = retry_at = 0
                 print("已连接", lamp.name, "亮度", info["brightness"], "方向", info["rotation"])
             if lamp.connected:
-                # 连接建立期间可能已经收到下一次提问，始终取最新状态。
+                # 插电后固件自动解除蓝牙图标。仅在目标变化时才写入，避免重复鸣响。
                 now = time.monotonic()
-                mode = receiver.mode()
+                mode, source = receiver.target()
                 if lamp.mode != mode:
-                    reset_needed = True
                     await asyncio.wait_for(lamp.show(mode), 4)
                     receiver.state["confirmed"] = lamp.mode
                     receiver.frame = receiver.info = None
                     receiver.log("device", "灯板已确认" + LABELS[mode])
                     next_read = 0
                     print(time.strftime("%H:%M:%S"), "设备已确认", lamp.mode, flush=True)
-                reset_needed = mode != "idle"
+                if mode == "success":
+                    display = receiver.demo if source == "demo" else receiver.display
+                    display.success_shown = True
                 if now >= next_read and now - receiver.viewed < 4 and not receiver.release:
                     await refresh_preview(receiver, lamp)
                     next_read = time.monotonic() + .45
@@ -151,24 +173,34 @@ async def drive(receiver, lamp, capture=None):
                     frame = await asyncio.wait_for(lamp.frame(), 3)
                     frames.setdefault(mode, []).append(frame)
                     write_json(capture, frames)
-                if (not receiver.pinned and receiver.mode() == mode == "idle"
-                        and (receiver.release or (idle_since and now - idle_since >= 5))):
+                if receiver.release and receiver.mode() == mode == "idle":
                     receiver.release = False
                     await lamp.close()
                     receiver.offline("待机，已释放蓝牙")
         except Exception as exc:
+            dropped = receiver.connected and not lamp.connected
             with suppress(Exception):
                 await lamp.close()
-            reason = f"{type(exc).__name__} {str(exc)[:160]}"
-            if isinstance(exc, asyncio.TimeoutError) and not str(exc):
-                reason = "连接超时。请检查蓝牙权限，并确认其他电脑已经断开。"
-            receiver.offline("等待重连", reason)
-            print("蓝牙连接异常", type(exc).__name__, str(exc)[:160], flush=True)
+            if dropped:
+                receiver.offline("蓝牙已断开，正在重连")
+            elif isinstance(exc, FileNotFoundError) and not lamp.bound:
+                receiver.auto_connect = False
+                receiver.offline("请重新绑定小花")
+            elif isinstance(exc, ConnectionError) and not receiver.pinned and receiver.mode() == "idle":
+                receiver.offline("等待小花通电")
+            else:
+                reason = f"{type(exc).__name__} {str(exc)[:160]}"
+                if isinstance(exc, asyncio.TimeoutError) and not str(exc):
+                    reason = "连接超时。请检查蓝牙权限，并确认其他电脑已经断开。"
+                receiver.offline("等待重连", reason)
+                print("蓝牙连接异常", reason, flush=True)
             retry_at = time.monotonic() + 2
         try:
             await asyncio.wait_for(receiver.shutdown.wait(), .10 if lamp.connected else .25)
         except asyncio.TimeoutError:
             pass
+    if lamp.connected and lamp.mode == "idle":
+        await lamp.close()
 
 
 async def serve(capture=None):
